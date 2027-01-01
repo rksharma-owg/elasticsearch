@@ -1,0 +1,46 @@
+name: Elasticsearch 172004 full Gradle retry
+
+on:
+  push:
+    branches: [validation/172004-full-check]
+    paths: [.github/workflows/full-check-172004.yml]
+
+permissions:
+  contents: read
+
+env:
+  PATCH: c64e75b8b4c74b100780b91fcb3f39bcfda21202
+  BASE: 6a50456de07daf466596f602662e880cb24341e1
+
+jobs:
+  gradle-check:
+    name: Repository Gradle check (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PATCH }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: temurin
+      - name: Configure and verify the canonical upstream base
+        shell: bash
+        run: |
+          set -eu
+          git remote add upstream https://github.com/elastic/elasticsearch.git
+          git fetch --no-tags --depth=2 upstream refs/heads/main:refs/remotes/upstream/main
+          git log -2 --format='%H %s'
+          test "$(git rev-parse HEAD)" = "$PATCH"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse upstream/main)" = "$BASE"
+          test "$(git merge-base upstream/main HEAD)" = "$BASE"
+          git cat-file -e "$BASE^{tree}"
+          java -version
+      - name: Verify transport-version resources
+        run: ./gradlew --max-workers=2 :server:validateTransportVersionResources
+      - name: Run the required repository check
+        run: ./gradlew --max-workers=2 check
