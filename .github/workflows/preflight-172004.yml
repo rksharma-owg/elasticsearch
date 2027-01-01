@@ -1,0 +1,86 @@
+name: Elasticsearch 172004 preflight
+
+on:
+  push:
+    branches: [validation/172004-date-processor]
+    paths: [.github/workflows/preflight-172004.yml]
+
+permissions:
+  contents: read
+
+env:
+  PATCH: c64e75b8b4c74b100780b91fcb3f39bcfda21202
+  BASE: 6a50456de07daf466596f602662e880cb24341e1
+
+jobs:
+  ingest:
+    name: Ingest checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Enable long checkout paths on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PATCH }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: temurin
+      - name: Verify contribution and merge base
+        run: |
+          set -eu
+          git log -2 --format='%H %s'
+          test "$(git rev-parse HEAD)" = "$PATCH"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          java -version
+          git diff --check "$BASE" "$PATCH"
+      - name: Run ingest unit tests and module precommit checks
+        run: |
+          ./gradlew --max-workers=2 :modules:ingest-common:spotlessJavaCheck :modules:ingest-common:precommit :modules:ingest-common:test -Dtests.seed=71F32810D97B382E -Dtests.locale=ur-PK -Dtests.timezone=America/St_Thomas -Druntime.java=27
+      - name: Verify that the regression test ran
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          folder = Path("modules/ingest-common/build/test-results/test")
+          suites = [ElementTree.parse(path).getroot() for path in folder.glob("TEST-*.xml")]
+          date_test = next(suite for suite in suites if suite.attrib["name"].endswith(".DateProcessorTests"))
+          regression = next(case for case in date_test.findall("testcase") if case.attrib["name"] == "testJavaPatternDefaultYear")
+          if any(regression.find(tag) is not None for tag in ("failure", "error", "skipped")):
+              raise SystemExit("Default-year regression did not pass")
+          print({key: sum(int(suite.get(key, "0")) for suite in suites) for key in ("tests", "failures", "errors", "skipped")})
+          PY
+
+  gradle-check:
+    name: Repository Gradle check (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PATCH }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: temurin
+      - name: Verify contribution and merge base
+        run: |
+          git log -2 --format='%H %s'
+          test "$(git rev-parse HEAD)" = "$PATCH"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          java -version
+      - name: Run the required repository check
+        run: ./gradlew --max-workers=2 check
